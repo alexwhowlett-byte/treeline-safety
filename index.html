@@ -1,0 +1,110 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Treeline Safety</title>
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon.svg">
+<meta name="theme-color" content="#1f3d2b">
+<style>
+:root{color-scheme:light dark;--bg:#eef1ea;--card:#fff;--ink:#18231c;--line:#b9c4b8;--pine:#1f3d2b;--hi:#ffb000}
+@media(prefers-color-scheme:dark){:root{--bg:#101812;--card:#19241c;--ink:#e8eee6;--line:#3d4c40}}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{background:var(--pine);color:#fff;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;border-bottom:6px solid var(--hi)}
+h1{margin:0;font-size:1.3rem}main{max-width:640px;margin:auto;padding:12px}
+nav{display:flex;gap:6px;flex-wrap:wrap}button,input,select,textarea{font:inherit;box-sizing:border-box;border-radius:6px;border:1px solid var(--line);padding:10px;background:var(--card);color:var(--ink)}
+nav button{flex:1}button[aria-pressed=true],.main{background:var(--hi);color:#18231c;border-color:var(--hi);font-weight:700}
+label{display:block;margin:12px 0}label>input:not([type=checkbox]),select,textarea{width:100%;margin-top:4px}
+article{background:var(--card);border-left:6px solid var(--hi);padding:10px;margin:8px 0}article.ok{border-color:#3c8c5a}
+article img{max-width:100%;margin-top:6px}
+</style></head><body>
+<header><h1>Treeline Safety</h1><div id="status" role="status"></div></header>
+<main>
+<nav><button data-t="check">Daily check</button><button data-t="incident">Incident</button><button data-t="doc">Document</button><button data-t="list">Records</button></nav>
+<form id="form"></form>
+<section id="list" hidden><p><button id="sync" class="main">Sync now</button> <button id="backup">Download backup</button></p><div id="items"></div></section>
+</main>
+<script>
+// Put your server's address here to turn on syncing. It must accept a JSON POST.
+const SYNC_URL = '';
+const $ = s => document.querySelector(s);
+const field = (l, html) => `<label>${l}${html}</label>`;
+const forms = {
+ check: field('Machine or equipment','<input name="title" required>') +
+   ['Guards and covers secure','Fluids checked, no leaks','Brakes and controls work','Fire extinguisher present','First aid kit present']
+   .map(c=>`<label><input type="checkbox" name="ok" value="${c}"> ${c}</label>`).join('') +
+   field('Faults or notes','<textarea name="notes"></textarea>') +
+   field('Photo','<input type="file" name="file" accept="image/*">'),
+ incident: field('What happened','<input name="title" required>') +
+   field('Type','<select name="type"><option>Near miss</option><option>Injury</option><option>Damage</option></select>') +
+   field('Details','<textarea name="notes" required></textarea>') +
+   field('Photo','<input type="file" name="file" accept="image/*">'),
+ doc: field('Document name','<input name="title" required>') +
+   field('Expiry date (optional)','<input type="date" name="expiry">') +
+   field('File','<input type="file" name="file" required>')
+};
+let db, tab = 'check', busy = false;
+const req = r => new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const store = mode => db.transaction('records',mode).objectStore('records');
+const all = () => req(store('readonly').getAll());
+function show(t){
+  tab=t;
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t===t));
+  $('#list').hidden = t!=='list'; $('#form').hidden = t==='list';
+  if(t!=='list') $('#form').innerHTML = forms[t] + '<button class="main">Save on this device</button>';
+}
+async function render(){
+  const rows = await all(), n = rows.filter(r=>!r.synced).length;
+  $('#status').textContent = (navigator.onLine?'Online':'Offline') + ', ' + n + ' waiting to sync' + (SYNC_URL?'':' (sync not set up yet)');
+  $('#items').replaceChildren(...rows.reverse().map(r=>{
+    const a=document.createElement('article'); if(r.synced) a.className='ok';
+    const add=(tag,text)=>{const e=document.createElement(tag);e.textContent=text;a.append(e);return e};
+    add('strong',r.title);
+    add('div',`${r.kind}, ${new Date(r.time).toLocaleString()}. ${r.synced?'Synced':'Waiting to sync'}`);
+    if(r.type) add('div',r.type);
+    if(r.kind==='check') add('div','Passed: '+(r.ok.join(', ')||'none ticked'));
+    if(r.expiry) add('div',(new Date(r.expiry)<new Date()?'Expired ':'Expires ')+r.expiry);
+    if(r.notes) add('div',r.notes);
+    if(r.file){
+      const url=URL.createObjectURL(r.file);
+      if(r.file.type.startsWith('image/')) add('img','').src=url;
+      else {const l=add('a','Open '+r.fileName);l.href=url;l.download=r.fileName}
+    }
+    return a;
+  }));
+  if(!rows.length) $('#items').textContent='No records yet. Start with a daily check.';
+}
+const dataUrl = f => new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.readAsDataURL(f)});
+const pack = async r => ({...r, file: r.file ? await dataUrl(r.file) : null});
+async function sync(){
+  if(busy || !SYNC_URL || !navigator.onLine) return render();
+  busy=true;
+  try{
+    for(const r of (await all()).filter(r=>!r.synced)){
+      const res = await fetch(SYNC_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(await pack(r))});
+      if(!res.ok) break;
+      await req(store('readwrite').put({...r,synced:true}));
+    }
+  }catch(e){ /* stays waiting and is retried */ }
+  busy=false; render();
+}
+$('#form').onsubmit = async e => {
+  e.preventDefault();
+  const d=new FormData(e.target), f=d.get('file');
+  const r={id:Date.now()+'-'+Math.random().toString(36).slice(2),time:Date.now(),kind:tab,synced:false,
+    title:d.get('title'),notes:d.get('notes'),type:d.get('type'),expiry:d.get('expiry'),ok:d.getAll('ok'),
+    file:f&&f.size?f:null,fileName:f&&f.name};
+  try{ await req(store('readwrite').add(r)); }catch(err){ return alert('Not saved. The device may be out of space.'); }
+  show('list'); sync();
+};
+$('#backup').onclick = async () => {
+  const rows = await Promise.all((await all()).map(pack));
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(rows)],{type:'application/json'}));
+  a.download='safety-backup.json'; a.click();
+};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{show(b.dataset.t);render()});
+$('#sync').onclick=sync; addEventListener('online',sync); addEventListener('offline',render);
+const open=indexedDB.open('treeline',1);
+open.onupgradeneeded=()=>open.result.createObjectStore('records',{keyPath:'id'});
+open.onsuccess=()=>{db=open.result;show('check');sync()};
+if('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js');
+navigator.storage?.persist?.();
+</script></body></html>
